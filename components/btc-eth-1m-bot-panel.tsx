@@ -1,11 +1,19 @@
 'use client';
 
+import { useEffect, useState } from 'react';
 import { useBtcEth1mBot } from '@/hooks/use-btc-eth-1m-bot';
 import type { DerivWS } from '@deriv/core';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import type { StrategyMode } from '@/lib/btc-eth-1m-signals';
+
+const jamaicaTimeFormatter = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/Jamaica',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+});
 
 interface BtcEth1mBotPanelProps {
   ws: DerivWS | null;
@@ -38,6 +46,25 @@ export function BtcEth1mBotPanel({
   });
   const btc = bot.candles.cryBTCUSD.at(-1);
   const eth = bot.candles.cryETHUSD.at(-1);
+  const [countdownNow, setCountdownNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (bot.maxHoldAt === null) return;
+    setCountdownNow(Date.now());
+    const timer = setInterval(() => setCountdownNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [bot.maxHoldAt]);
+
+  const stakeSummary = Number(bot.stake);
+  const formattedStake = Number.isFinite(stakeSummary)
+    ? (Math.round(stakeSummary * 100) / 100).toFixed(2)
+    : '—';
+  const remainingSeconds = bot.maxHoldAt === null
+    ? 0
+    : Math.max(0, Math.ceil((bot.maxHoldAt - countdownNow) / 1000));
+  const remainingMinutes = Math.floor(remainingSeconds / 60);
+  const remainingSecondsPart = remainingSeconds % 60;
+  const formattedCountdown = `${String(remainingMinutes).padStart(2, '0')}:${String(remainingSecondsPart).padStart(2, '0')}`;
 
   return (
     <div className="w-full space-y-4">
@@ -77,21 +104,43 @@ export function BtcEth1mBotPanel({
         </div>
       </div>
 
-      <div className="space-y-1">
-        <Label htmlFor="bot-stake" className="text-xs text-muted-foreground">Stake per contract (USD, $1–$10)</Label>
-        <Input
-          id="bot-stake"
-          type="number"
-          min="1"
-          max="10"
-          step="0.01"
-          value={bot.stake}
-          onChange={event => bot.setStake(event.target.value)}
-          onKeyDown={event => {
-            if (['e', 'E', '+', '-'].includes(event.key)) event.preventDefault();
-          }}
-          labelRight="USD"
-        />
+      <div className="grid grid-cols-2 gap-3">
+        <div className="space-y-1">
+          <Label htmlFor="bot-stake" className="text-xs text-muted-foreground">Stake ($1–$10)</Label>
+          <Input
+            id="bot-stake"
+            type="number"
+            min="1"
+            max="10"
+            step="0.01"
+            value={bot.stake}
+            onChange={event => bot.setStake(event.target.value)}
+            onKeyDown={event => {
+              if (['e', 'E', '+', '-'].includes(event.key)) event.preventDefault();
+            }}
+            labelRight="USD"
+          />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="bot-trade-tp" className="text-xs text-muted-foreground">Trade TP ($)</Label>
+          <Input
+            id="bot-trade-tp"
+            type="number"
+            min="0.10"
+            step="0.05"
+            value={bot.tradeTakeProfit}
+            onChange={event => bot.setTradeTakeProfit(event.target.value)}
+            onKeyDown={event => {
+              if (['e', 'E', '+', '-'].includes(event.key)) event.preventDefault();
+            }}
+            aria-invalid={bot.invalidTradeTakeProfit}
+            labelRight="USD"
+          />
+        </div>
+      </div>
+
+      <div className="rounded-full bg-muted/50 px-3 py-2 text-center text-xs text-muted-foreground">
+        MULTUP / MULTDOWN • {bot.multiplier}x • Trade TP: ${bot.invalidTradeTakeProfit ? '—' : bot.effectiveTradeTp.toFixed(2)} • SL: ${formattedStake}
       </div>
 
       <div className="grid grid-cols-2 gap-2 rounded-md bg-muted/50 p-3 text-sm">
@@ -121,7 +170,8 @@ export function BtcEth1mBotPanel({
       )}
       {bot.maxHoldAt !== null && (
         <p className="text-sm text-muted-foreground">
-          Maximum hold: 60 minutes (until {new Date(bot.maxHoldAt).toLocaleTimeString()}).
+          60-minute backup deadline: {jamaicaTimeFormatter.format(bot.maxHoldAt)} Jamaica time ·{' '}
+          {remainingMinutes}m {String(remainingSecondsPart).padStart(2, '0')}s left ({formattedCountdown}).
         </p>
       )}
       {bot.cooldownUntil !== null && (
@@ -144,6 +194,9 @@ export function BtcEth1mBotPanel({
       {bot.invalidStake && (
         <p className="text-sm text-destructive">Stake must be between $1.00 and $10.00.</p>
       )}
+      {bot.invalidTradeTakeProfit && (
+        <p className="text-sm text-destructive">Trade TP must be at least $0.10 and increase in $0.05 steps.</p>
+      )}
       {bot.feedError && <p className="text-sm text-destructive">{bot.feedError}</p>}
       {bot.tradeError && <p className="text-sm text-destructive">{bot.tradeError}</p>}
 
@@ -154,7 +207,8 @@ export function BtcEth1mBotPanel({
         disabled={
           !bot.isArmed &&
           (!isConnected || !bot.historyReady || !!bot.feedError || !isAuthenticated ||
-            !bot.btcMarketSelected || !bot.hasLiveBtcTick || bot.lowBalance || bot.invalidStake)
+            !bot.btcMarketSelected || !bot.hasLiveBtcTick || bot.lowBalance || bot.invalidStake ||
+            bot.invalidTradeTakeProfit)
         }
         onClick={() => bot.setIsArmed(!bot.isArmed)}
       >
@@ -162,7 +216,7 @@ export function BtcEth1mBotPanel({
       </Button>
 
       <p className="text-[11px] leading-relaxed text-muted-foreground">
-        Each order risks the full stake. The 3:1 take-profit/stop-loss limits are sent to Deriv;
+        Each order risks the full stake. The configured take-profit and full-stake stop-loss limits are sent to Deriv;
         multipliers can still lose money, and historical or displayed signals do not guarantee results.
       </p>
     </div>

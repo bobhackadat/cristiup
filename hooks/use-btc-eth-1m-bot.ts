@@ -57,6 +57,15 @@ function roundStake(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
+function getEffectiveTradeTakeProfit(stake: number, tradeTakeProfit: number): number {
+  return roundStake(tradeTakeProfit === 0.3 ? stake * 0.3 : tradeTakeProfit);
+}
+
+function isValidTradeTakeProfit(value: number): boolean {
+  return Number.isFinite(value) && value >= 0.1 &&
+    Math.abs(value * 20 - Math.round(value * 20)) < 1e-8;
+}
+
 function isMultiplier(value: number): value is BotMultiplier {
   return value === 300 || value === 200 || value === 100;
 }
@@ -72,6 +81,7 @@ export function useBtcEth1mBot({
   const [strategyMode, setStrategyMode] = useState<StrategyMode>('both');
   const [multiplier, setMultiplier] = useState<BotMultiplier>(300);
   const [stake, setStake] = useState('1.00');
+  const [tradeTakeProfit, setTradeTakeProfit] = useState('0.30');
   const [isArmed, setIsArmed] = useState(false);
   const [historyReady, setHistoryReady] = useState(false);
   const [hasLiveBtcTick, setHasLiveBtcTick] = useState(false);
@@ -89,6 +99,7 @@ export function useBtcEth1mBot({
   const modeRef = useRef(strategyMode);
   const multiplierRef = useRef(multiplier);
   const stakeRef = useRef(stake);
+  const tradeTakeProfitRef = useRef(tradeTakeProfit);
   const balanceRef = useRef(balance);
   const authenticatedRef = useRef(isAuthenticated);
   const connectedRef = useRef(isConnected);
@@ -98,6 +109,8 @@ export function useBtcEth1mBot({
   const openedAtRef = useRef<number | null>(null);
   const bidPriceRef = useRef<number | null>(null);
   const maxHoldSellRequestedRef = useRef(false);
+  const fastTakeProfitSellRequestedRef = useRef(false);
+  const activeTradeTakeProfitRef = useRef<number | null>(null);
   const buyInFlightRef = useRef(false);
   const cooldownUntilRef = useRef<number | null>(null);
   const executeSignalRef = useRef<(signal: BotSignal) => void>(() => {});
@@ -110,6 +123,7 @@ export function useBtcEth1mBot({
   modeRef.current = strategyMode;
   multiplierRef.current = multiplier;
   stakeRef.current = stake;
+  tradeTakeProfitRef.current = tradeTakeProfit;
   balanceRef.current = balance;
   authenticatedRef.current = isAuthenticated;
   connectedRef.current = isConnected;
@@ -136,6 +150,9 @@ export function useBtcEth1mBot({
 
     const amount = Number(stakeRef.current);
     const roundedStake = roundStake(amount);
+    const enteredTradeTakeProfit = Number(tradeTakeProfitRef.current);
+    if (!isValidTradeTakeProfit(enteredTradeTakeProfit)) return;
+    const effectiveTradeTp = getEffectiveTradeTakeProfit(roundedStake, enteredTradeTakeProfit);
     const currentBalance = balanceRef.current;
     if (
       !Number.isFinite(amount) ||
@@ -159,7 +176,7 @@ export function useBtcEth1mBot({
           multiplier: multiplierRef.current,
           underlying_symbol: 'cryBTCUSD',
           limit_order: {
-            take_profit: roundStake(roundedStake * 3),
+            take_profit: roundStake(effectiveTradeTp),
             stop_loss: roundStake(roundedStake),
           },
         },
@@ -172,7 +189,9 @@ export function useBtcEth1mBot({
       openContractIdRef.current = contractId;
       openedAtRef.current = Date.now();
       bidPriceRef.current = null;
+      activeTradeTakeProfitRef.current = effectiveTradeTp;
       maxHoldSellRequestedRef.current = false;
+      fastTakeProfitSellRequestedRef.current = false;
       setMaxHoldAt(openedAtRef.current + 60 * 60 * 1000);
       setOpenContractId(contractId);
     } catch (error) {
@@ -307,7 +326,7 @@ export function useBtcEth1mBot({
     let unsubscribe: (() => Promise<void>) | null = null;
     let settled = false;
     ws.subscribe(
-      { proposal_open_contract: 1, contract_id: openContractId },
+      { proposal_open_contract: 1, subscribe: 1, contract_id: openContractId },
       message => {
         if (!isRecord(message.proposal_open_contract)) return;
         const contract = message.proposal_open_contract;
@@ -317,18 +336,42 @@ export function useBtcEth1mBot({
           Number(contract.is_sold) === 1 ||
           Number(contract.is_expired) === 1 ||
           (typeof contract.status === 'string' && contract.status !== 'open');
-        if (!closed || settled) return;
-        settled = true;
-        const until = Date.now() + 5000;
-        cooldownUntilRef.current = until;
-        setCooldownUntil(until);
-        openContractIdRef.current = null;
-        openedAtRef.current = null;
-        bidPriceRef.current = null;
-        maxHoldSellRequestedRef.current = false;
-        setMaxHoldAt(null);
-        setOpenContractId(null);
-        setTradeError(null);
+        if (closed) {
+          if (settled) return;
+          settled = true;
+          const until = Date.now() + 5000;
+          cooldownUntilRef.current = until;
+          setCooldownUntil(until);
+          openContractIdRef.current = null;
+          openedAtRef.current = null;
+          bidPriceRef.current = null;
+          activeTradeTakeProfitRef.current = null;
+          maxHoldSellRequestedRef.current = false;
+          fastTakeProfitSellRequestedRef.current = false;
+          setMaxHoldAt(null);
+          setOpenContractId(null);
+          setTradeError(null);
+          return;
+        }
+
+        const profit = Number(contract.profit);
+        const takeProfit = activeTradeTakeProfitRef.current;
+        if (
+          Number.isFinite(profit) &&
+          takeProfit !== null &&
+          profit >= takeProfit &&
+          !fastTakeProfitSellRequestedRef.current
+        ) {
+          fastTakeProfitSellRequestedRef.current = true;
+          void ws.send({ sell: openContractId, price: 0 }).catch(error => {
+            if (disposed || settled) return;
+            setTradeError(
+              error instanceof Error
+                ? `Fast take-profit sell failed for contract ${openContractId}: ${error.message}`
+                : `Fast take-profit sell failed for contract ${openContractId}.`
+            );
+          });
+        }
       }
     )
       .then(subscription => {
@@ -383,15 +426,38 @@ export function useBtcEth1mBot({
 
   const numericStake = Number(stake);
   const roundedStake = Number.isFinite(numericStake) ? roundStake(numericStake) : 0;
+  const numericTradeTakeProfit = Number(tradeTakeProfit);
+  const invalidTradeTakeProfit = !isValidTradeTakeProfit(numericTradeTakeProfit);
+  const effectiveTradeTp = invalidTradeTakeProfit
+    ? 0
+    : getEffectiveTradeTakeProfit(roundedStake, numericTradeTakeProfit);
   const lowBalance = balance === null || balance < roundedStake;
   const invalidStake = roundedStake < 1 || roundedStake > 10;
 
   useEffect(() => {
     if (!isArmed) return;
-    if (!isConnected || !isAuthenticated || !btcMarketSelected || lowBalance || invalidStake || feedError) {
+    if (
+      !isConnected ||
+      !isAuthenticated ||
+      !btcMarketSelected ||
+      lowBalance ||
+      invalidStake ||
+      invalidTradeTakeProfit ||
+      feedError
+    ) {
       setArmed(false);
     }
-  }, [isArmed, isConnected, isAuthenticated, btcMarketSelected, lowBalance, invalidStake, feedError, setArmed]);
+  }, [
+    isArmed,
+    isConnected,
+    isAuthenticated,
+    btcMarketSelected,
+    lowBalance,
+    invalidStake,
+    invalidTradeTakeProfit,
+    feedError,
+    setArmed,
+  ]);
 
   const changeMultiplier = useCallback((value: number) => {
     if (isMultiplier(value)) setMultiplier(value);
@@ -404,6 +470,10 @@ export function useBtcEth1mBot({
     setMultiplier: changeMultiplier,
     stake,
     setStake,
+    tradeTakeProfit,
+    setTradeTakeProfit,
+    effectiveTradeTp,
+    invalidTradeTakeProfit,
     isArmed,
     setIsArmed: setArmed,
     historyReady,
