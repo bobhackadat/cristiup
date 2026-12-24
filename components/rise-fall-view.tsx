@@ -5,18 +5,15 @@ import { Localize } from '@deriv-com/translations';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Footer, FooterBar } from '@/components/custom/footer';
 import { Header } from '@/components/custom/header';
-import { LoginPromptDialog } from '@/components/custom/login-prompt-dialog';
-import { PinnedBuyBar } from '@/components/custom/pinned-buy-bar';
 import { useAppTranslations } from '@/components/custom/i18n-provider';
 import { SymbolSelector } from '@/components/custom/symbol-selector';
 import { ThemeToggle } from '@/components/custom/theme-toggle';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useIsMobile } from '@/hooks/use-is-mobile';
 import { useContractMarkers } from '@/hooks/use-contract-markers';
-import { useCallback, useMemo, useState, type CSSProperties } from 'react';
+import { useMemo, type CSSProperties } from 'react';
 import { Ban } from 'lucide-react';
-import { TradeControls } from './trade-controls';
-import { ConfigurableTradeControls, ConfigurableBuyButton } from './configurable-trade-controls';
+import { BtcEth1mBotPanel } from './btc-eth-1m-bot-panel';
 import type { RiseFallAppConfig } from '../lib/app-config';
 
 /**
@@ -64,11 +61,9 @@ import type {
   AuthState,
   DerivAccount,
   ActiveSymbol,
-  ProposalInfo,
-  BuyResult,
   DerivWS,
+  Tick,
 } from '@deriv/core';
-import type { Direction, DurationSelectUnit, DurationOption } from '../lib/types';
 import type { UseSmartChartsApiReturn } from '@/hooks/use-smartcharts-api';
 import type { SmartChartChartData } from '@/hooks/use-smartchart-chart-data';
 import type { OpenPosition } from '../lib/types';
@@ -82,8 +77,6 @@ const RiseFallChart = dynamic(() => import('./rise-fall-chart').then(module => m
 
 // Edit-mode stand-in for the login prompt's auth handlers — same rule as the
 // header: no OAuth navigation out of the editor.
-const noopAsyncAuth = async () => {};
-
 export interface RiseFallViewProps {
   // Auth
   authState: AuthState;
@@ -104,38 +97,14 @@ export interface RiseFallViewProps {
   symbols: ActiveSymbol[];
   activeSymbol: ActiveSymbol | null;
   selectSymbol: (symbol: string) => void;
+  currentTick: Tick | null;
   /** Recent price window + pip size for the active symbol — powers the
    *  Symbol Selector's movement indicator when the chart is hidden. */
   prices?: number[];
   pipSize?: number;
 
-  // Trade controls
-  direction: Direction;
-  setDirection: (direction: Direction) => void;
-  allowEquals: boolean;
-  setAllowEquals: (value: boolean) => void;
-  stake: string;
-  setStake: (value: string) => void;
-  duration: number;
-  setDuration: (value: number) => void;
-  durationOptions: DurationOption[];
-  durationUnit: DurationSelectUnit;
-  setDurationUnit: (unit: DurationSelectUnit) => void;
-  endDate: Date | undefined;
-  setEndDate: (date: Date | undefined) => void;
-  endTime: string;
-  setEndTime: (time: string) => void;
-  proposal: ProposalInfo | null;
-  buyContract: () => Promise<void>;
-  isBuying: boolean;
-  buyResult: BuyResult | null;
-  buyError: string | null;
-  clearBuyResult: () => void;
-
   // Positions
   openPositions: OpenPosition[];
-  sellContract: (contractId: number, bidPrice: string) => Promise<void>;
-  sellingId: number | null;
 
   // Chart data (elevated to page so preview can inject frozen mocks)
   chartData: SmartChartChartData | undefined;
@@ -155,11 +124,7 @@ export interface RiseFallViewProps {
   appName?: string;
   showAppName?: boolean;
 
-  /**
-   * No-code config. When provided, the trade controls render in configurable
-   * styles/order (ConfigurableTradeControls). When omitted, the standard
-   * TradeControls render unchanged.
-   */
+  /** No-code config used for layout options such as hiding the chart. */
   appConfig?: RiseFallAppConfig;
   /** Edit mode — components become selectable (click opens their accordion). */
   editMode?: boolean;
@@ -188,29 +153,9 @@ export function RiseFallView({
   symbols,
   activeSymbol,
   selectSymbol,
+  currentTick,
   prices,
   pipSize,
-  direction,
-  setDirection,
-  allowEquals,
-  setAllowEquals,
-  stake,
-  setStake,
-  duration,
-  setDuration,
-  durationOptions,
-  durationUnit,
-  setDurationUnit,
-  endDate,
-  setEndDate,
-  endTime,
-  setEndTime,
-  proposal,
-  buyContract,
-  isBuying,
-  buyResult,
-  buyError,
-  clearBuyResult,
   openPositions,
   chartData,
   getQuotes,
@@ -231,25 +176,7 @@ export function RiseFallView({
   const { localize, locale } = useAppTranslations();
   const isMobile = useIsMobile();
   const chartHidden = appConfig?.chart?.hidden ?? false;
-  // Pinning is a mobile affordance: on desktop the controls card grows to fit,
-  // so the Buy button is never scroll-clipped and a viewport-wide bar under a
-  // 400px column would look detached.
-  const pinBuy = !!appConfig?.buy?.pinned && isMobile;
-  // With Buy unpinned the footer still has to sit at the end of the mobile
-  // column — and a `fixed` footer makes that column reserve clearance for it.
-  // That reservation was a guess (`pb-28`, 112px) for a footer that measures
-  // 40px, leaving 72px of dead space under the Buy button at the bottom of the
-  // scroll. Rendering it in flow, exactly as PinnedBuyBar does, ends the column
-  // where the footer begins and removes the number to guess.
-  //
-  // Note what this does NOT depend on: `buy.pinned`. Every no-code mobile
-  // render gets the in-flow band, so an existing unpinned project also moves
-  // off the translucent `fixed` footer on its next redeploy. That is deliberate
-  // — it is the dead-space fix — but it means the backward-compatibility rule
-  // covers Buy's PLACEMENT, not the footer treatment: a pre-existing project
-  // keeps Buy scrolling in the column, while its footer becomes the opaque
-  // bordered band. A footer that moved after a redeploy is expected here, not a
-  // regression.
+  // Keep the footer in the mobile no-code column so it does not cover the bot controls.
   const inFlowFooter = !!appConfig && isMobile;
   const contractMarkers = useContractMarkers(
     openPositions,
@@ -257,24 +184,9 @@ export function RiseFallView({
     isMobile,
     locale
   );
-  const [showLoginPrompt, setShowLoginPrompt] = useState(false);
-
-  // Logged-out Buy opens the login/sign-up prompt instead of sending a buy that
-  // would fail with a "Purchase Failed" toast. One gate covers every Buy
-  // surface (standard, configurable, pinned). Edit mode stays inert — the
-  // editor owns Buy clicks there, and its auth actions are already no-ops.
-  const handleBuy = useCallback(async () => {
-    if (editMode) return;
-    // Mid-OAuth (the ?code= callback) the header already shows a login in
-    // progress — don't stack a "please log in" prompt on top of it.
-    if (authState === 'authenticating') return;
-    if (authState !== 'authenticated') {
-      setShowLoginPrompt(true);
-      return;
-    }
-    await buyContract();
-  }, [editMode, authState, buyContract]);
-
+  const numericBalance =
+    activeAccount?.currency === 'USD' ? Number(activeAccount.balance) : Number.NaN;
+  const liveBalance = Number.isFinite(numericBalance) ? numericBalance : null;
   // In edit mode, login/sign-up/account actions are inert (no OAuth navigation
   // out of the editor) — only the theme toggle stays interactive.
   const headerEl = useMemo(() => {
@@ -400,47 +312,19 @@ export function RiseFallView({
     );
   }
 
-  // The configurable controls. `withChart` includes the chart as a reorderable
-  // block in the single column (mobile); on desktop the chart is its own column,
-  // so it's omitted here.
-  const renderConfigurable = (withChart: boolean) =>
-    appConfig ? (
-      <ConfigurableTradeControls
-        config={appConfig}
-        chartSlot={withChart ? chartBlock : undefined}
-        direction={direction}
-        onDirectionChange={setDirection}
-        allowEquals={allowEquals}
-        onAllowEqualsChange={setAllowEquals}
-        isConnected={isConnected}
-        stake={stake}
-        onStakeChange={setStake}
-        duration={duration}
-        onDurationChange={setDuration}
-        durationOptions={durationOptions}
-        durationUnit={durationUnit}
-        onDurationUnitChange={setDurationUnit}
-        endDate={endDate}
-        onEndDateChange={setEndDate}
-        endTime={endTime}
-        onEndTimeChange={setEndTime}
+  const renderConfigurable = (withChart: boolean) => (
+    <div className="space-y-4">
+      {withChart && chartBlock}
+      <BtcEth1mBotPanel
         ws={ws}
-        activeSymbol={activeSymbol}
-        proposal={proposal}
-        onBuy={handleBuy}
-        isBuying={isBuying}
-        buyResult={buyResult}
-        buyError={buyError}
-        onClearBuyResult={clearBuyResult}
+        isConnected={isConnected}
         isAuthenticated={authState === 'authenticated'}
-        editMode={editMode}
-        onSelect={onSelect}
-        selectedKey={selectedKey}
-        rearrangeMode={rearrangeMode}
-        onReorder={onReorder}
-        pinBuy={pinBuy}
+        balance={liveBalance}
+        btcMarketSelected={activeSymbol?.underlying_symbol === 'cryBTCUSD'}
+        currentBtcTick={currentTick}
       />
-    ) : null;
+    </div>
+  );
 
   return (
     <main
@@ -516,32 +400,13 @@ export function RiseFallView({
               ) : (
                 <Card className="lg:h-[min(33.6rem,66vh)] lg:min-h-[384px] lg:overflow-y-auto">
                   <CardContent className="pt-4">
-                    <TradeControls
-                      direction={direction}
-                      onDirectionChange={setDirection}
-                      allowEquals={allowEquals}
-                      onAllowEqualsChange={setAllowEquals}
-                      isConnected={isConnected}
-                      stake={stake}
-                      onStakeChange={setStake}
-                      duration={duration}
-                      onDurationChange={setDuration}
-                      durationOptions={durationOptions}
-                      durationUnit={durationUnit}
-                      onDurationUnitChange={setDurationUnit}
-                      endDate={endDate}
-                      onEndDateChange={setEndDate}
-                      endTime={endTime}
-                      onEndTimeChange={setEndTime}
+                    <BtcEth1mBotPanel
                       ws={ws}
-                      activeSymbol={activeSymbol}
-                      proposal={proposal}
-                      onBuy={handleBuy}
-                      isBuying={isBuying}
-                      buyResult={buyResult}
-                      buyError={buyError}
-                      onClearBuyResult={clearBuyResult}
+                      isConnected={isConnected}
                       isAuthenticated={authState === 'authenticated'}
+                      balance={liveBalance}
+                      btcMarketSelected={activeSymbol?.underlying_symbol === 'cryBTCUSD'}
+                      currentBtcTick={currentTick}
                     />
                   </CardContent>
                 </Card>
@@ -551,23 +416,7 @@ export function RiseFallView({
         </div>
       )}
 
-      {pinBuy ? (
-        <PinnedBuyBar
-          editMode={editMode}
-          rearrangeMode={rearrangeMode}
-          selected={selectedKey === 'buy'}
-          onSelect={() => onSelect?.('buy')}
-          label={localize('Buy button')}
-        >
-          <ConfigurableBuyButton
-            variant={appConfig!.styles.buy}
-            isConnected={isConnected}
-            proposal={proposal}
-            onBuy={handleBuy}
-            isBuying={isBuying}
-          />
-        </PinnedBuyBar>
-      ) : inFlowFooter ? (
+      {inFlowFooter ? (
         /* Unpinned mobile: the same band the pinned bar ends in, minus the Buy
            button — in flow at the end of the h-dvh column, so the scroll area
            ends where it begins and nothing reserves clearance for it. Sharing
@@ -581,12 +430,6 @@ export function RiseFallView({
         </div>
       )}
 
-      <LoginPromptDialog
-        open={showLoginPrompt}
-        onOpenChange={setShowLoginPrompt}
-        onLogin={editMode ? noopAsyncAuth : onLogin}
-        onSignUp={editMode ? noopAsyncAuth : onSignUp}
-      />
     </main>
   );
 }

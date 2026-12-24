@@ -48,6 +48,8 @@ export function LiveRiseFall({
     isExhausted,
     isAuthenticated: !!auth.wsUrl,
     onAuthWSFailed: logout,
+    useMultiplierContracts: true,
+    defaultToBtc: true,
   });
 
   const { chartData } = useSmartChartChartData(trading.ws, trading.isConnected, trading.symbols);
@@ -72,32 +74,10 @@ export function LiveRiseFall({
       symbols={trading.symbols}
       activeSymbol={trading.activeSymbol}
       selectSymbol={trading.selectSymbol}
+      currentTick={trading.currentTick}
       prices={trading.prices}
       pipSize={trading.pipSize}
-      direction={trading.direction}
-      setDirection={trading.setDirection}
-      allowEquals={trading.allowEquals}
-      setAllowEquals={trading.setAllowEquals}
-      stake={trading.stake}
-      setStake={trading.setStake}
-      duration={trading.duration}
-      setDuration={trading.setDuration}
-      durationOptions={trading.durationOptions}
-      durationUnit={trading.durationUnit}
-      setDurationUnit={trading.setDurationUnit}
-      endDate={trading.endDate}
-      setEndDate={trading.setEndDate}
-      endTime={trading.endTime}
-      setEndTime={trading.setEndTime}
-      proposal={trading.proposal}
-      buyContract={trading.buyContract}
-      isBuying={trading.isBuying}
-      buyResult={trading.buyResult}
-      buyError={trading.buyError}
-      clearBuyResult={trading.clearBuyResult}
       openPositions={trading.openPositions}
-      sellContract={trading.sellContract}
-      sellingId={trading.sellingId}
       chartData={chartData}
       getQuotes={getQuotes}
       subscribeQuotes={subscribeQuotes}
